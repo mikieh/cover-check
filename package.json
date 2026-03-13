@@ -1,0 +1,14 @@
+{
+  "name": "cover-check",
+  "version": "1.0.0",
+  "description": "Check vehicle insurance coverage across Israeli insurance company websites",
+  "main": "src/index.js",
+  "scripts": {
+    "install-browsers": "npx playwright install chromium",
+    "check": "node src/index.js",
+    "investigate": "node src/investigate.js"
+  },
+  "dependencies": {
+    "playwright": "^1.49.0"
+  }
+}
