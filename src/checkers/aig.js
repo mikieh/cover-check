@@ -1,45 +1,49 @@
 /**
- * AIG Israel - Vehicle insurance policy check
+ * AIG Israel - בדיקת פוליסת רכוש פעילה (מקיף / צד שלישי)
  * URL: https://www.aig.co.il/car-insurance/policy-check/
  *
- * The page contains a form asking for:
- *   - License plate number (מספר רישוי)
- *   - Date (תאריך)
+ * Form fields (confirmed from browser debug):
+ *   #date                      — text, accident date (dd-mm-yyyy)
+ *   #policy-number             — text, AIG-insured vehicle plate (מס׳ רישוי - חבוטח AIG)
+ *   #thirdPartycarLicenseNumber — text, third-party plate (מס׳ רישוי - צד ג')
+ *   button[type="policy-check-submit"] — submit ("בדוק")
  *
- * This checker navigates to the page, fills the form, intercepts the API call,
- * and returns the result. Network interception automatically discovers the endpoint.
+ * Note: This page uses Google reCAPTCHA v2. In headless mode it may be blocked.
+ * Run without --headless if the check returns ERROR due to CAPTCHA.
+ *
+ * Usage for "is vehicle X insured by AIG?":
+ *   Fill #policy-number with the target plate.
+ *   Optionally fill #thirdPartycarLicenseNumber with your own plate.
  */
 
 const { BaseChecker } = require('./base');
 
 class AigChecker extends BaseChecker {
-  get name() {
-    return 'AIG Israel';
-  }
+  get name() { return 'AIG Israel'; }
+  get url() { return 'https://www.aig.co.il/car-insurance/policy-check/'; }
 
-  get url() {
-    return 'https://www.aig.co.il/car-insurance/policy-check/';
-  }
-
-  async check(plateNumber, date) {
+  async check(plateNumber, date, options = {}) {
+    const { thirdPartyPlate = '' } = options;
     const page = await this.context.newPage();
     let apiResult = null;
-    let apiError = null;
 
-    // Intercept the API response before navigating
     page.on('response', async (response) => {
       const url = response.url();
-      // AIG typically calls an internal API — capture any JSON response
       if (
         url.includes('aig.co.il') &&
-        !url.match(/\.(js|css|png|jpg|gif|svg|woff|ico)(\?|$)/i)
+        !url.match(/\.(js|css|png|jpg|gif|svg|woff2?|ico|webp|ttf)(\?|$)/i) &&
+        !url.includes('_Incapsula')
       ) {
         try {
           const ct = response.headers()['content-type'] || '';
-          if (ct.includes('json') || ct.includes('text')) {
+          if (ct.includes('json') || ct.includes('text/plain')) {
             const text = await response.text();
             if (text.trim().startsWith('{') || text.trim().startsWith('[')) {
-              apiResult = JSON.parse(text);
+              const json = JSON.parse(text);
+              // Capture any substantive JSON (not tracking pixels)
+              if (Object.keys(json).length > 1) {
+                apiResult = json;
+              }
             }
           }
         } catch (_) {}
@@ -48,111 +52,34 @@ class AigChecker extends BaseChecker {
 
     try {
       await page.goto(this.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-      await page.waitForTimeout(2000); // let JS render
+      await page.waitForTimeout(2000);
 
-      // Format date as DD/MM/YYYY (Israeli format)
-      const dateStr = formatDateIL(date);
+      const dateStr = formatDateAIG(date); // dd-mm-yyyy
 
-      // Try to find and fill the plate number field
-      // Common selectors for Israeli insurance sites
-      const plateSelectors = [
-        'input[id*="plate"]',
-        'input[id*="car"]',
-        'input[id*="vehicle"]',
-        'input[name*="plate"]',
-        'input[name*="car"]',
-        'input[name*="rish"]',        // רישוי
-        'input[placeholder*="רישוי"]',
-        'input[placeholder*="לוחית"]',
-        'input[id*="license"]',
-        'input[type="text"]:first-of-type',
-      ];
+      // Fill accident date
+      await page.locator('#date').fill(dateStr);
 
-      let plateFilled = false;
-      for (const sel of plateSelectors) {
-        try {
-          const el = page.locator(sel).first();
-          if (await el.isVisible({ timeout: 2000 })) {
-            await el.fill(plateNumber);
-            plateFilled = true;
-            break;
-          }
-        } catch (_) {}
+      // Fill AIG-insured vehicle plate (labeled "מס׳ רישוי - חבוטח AIG" in the UI)
+      await page.locator('#policy-number').fill(plateNumber);
+
+      // Optionally fill the third-party plate (your vehicle)
+      if (thirdPartyPlate) {
+        await page.locator('#thirdPartycarLicenseNumber').fill(thirdPartyPlate);
       }
 
-      if (!plateFilled) {
-        // Fallback: fill the first visible text input
-        const inputs = page.locator('input[type="text"]:visible, input:not([type]):visible');
-        const count = await inputs.count();
-        if (count > 0) await inputs.first().fill(plateNumber);
+      // Submit — button has type="policy-check-submit" (not "submit")
+      await page.locator('button[type="policy-check-submit"]').click();
+
+      await page.waitForTimeout(5000); // extra time for reCAPTCHA + response
+
+      if (apiResult) {
+        return parseApiResponse(this.name, plateNumber, date, apiResult);
       }
 
-      // Try to find and fill date field
-      const dateSelectors = [
-        'input[id*="date"]',
-        'input[id*="Date"]',
-        'input[name*="date"]',
-        'input[type="date"]',
-        'input[placeholder*="תאריך"]',
-        'input[placeholder*="DD/MM"]',
-      ];
-
-      for (const sel of dateSelectors) {
-        try {
-          const el = page.locator(sel).first();
-          if (await el.isVisible({ timeout: 2000 })) {
-            // Try both date formats
-            const inputType = await el.getAttribute('type');
-            if (inputType === 'date') {
-              await el.fill(date.toISOString().split('T')[0]); // YYYY-MM-DD
-            } else {
-              await el.fill(dateStr);
-            }
-            break;
-          }
-        } catch (_) {}
-      }
-
-      // Submit the form
-      const submitSelectors = [
-        'button[type="submit"]',
-        'input[type="submit"]',
-        'button:has-text("בדוק")',
-        'button:has-text("שלח")',
-        'button:has-text("חיפוש")',
-        '[class*="submit"]',
-        '[class*="btn"]:visible',
-      ];
-
-      for (const sel of submitSelectors) {
-        try {
-          const el = page.locator(sel).first();
-          if (await el.isVisible({ timeout: 2000 })) {
-            await el.click();
-            break;
-          }
-        } catch (_) {}
-      }
-
-      // Wait for response
-      await page.waitForTimeout(3000);
-
-      // Try to read result from page text if no API response was captured
-      if (!apiResult) {
-        const pageText = await page.textContent('body');
-        return parsePageText(this.name, plateNumber, date, pageText);
-      }
-
-      return parseApiResponse(this.name, plateNumber, date, apiResult);
+      const pageText = await page.textContent('body');
+      return parsePageText(this.name, plateNumber, date, pageText);
     } catch (err) {
-      apiError = err.message;
-      return {
-        site: this.name,
-        plateNumber,
-        date,
-        insured: null,
-        error: apiError,
-      };
+      return { site: this.name, plateNumber, date, insured: null, error: err.message };
     } finally {
       await page.close();
     }
@@ -161,55 +88,42 @@ class AigChecker extends BaseChecker {
 
 module.exports = { AigChecker };
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
-function formatDateIL(date) {
+function formatDateAIG(date) {
+  // AIG uses dd-mm-yyyy (placeholder: "dd-mm-yyyy")
   const d = String(date.getDate()).padStart(2, '0');
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const y = date.getFullYear();
-  return `${d}/${m}/${y}`;
+  return `${d}-${m}-${y}`;
 }
 
-/**
- * Try to interpret a raw API JSON response.
- * Insurance sites typically return a boolean flag or a status field.
- */
 function parseApiResponse(site, plateNumber, date, json) {
-  // Common patterns seen in Israeli insurance APIs:
-  const text = JSON.stringify(json).toLowerCase();
-
   let insured = null;
   let message = '';
+  const text = JSON.stringify(json).toLowerCase();
 
   if (json.IsInsured !== undefined) insured = !!json.IsInsured;
   else if (json.isInsured !== undefined) insured = !!json.isInsured;
   else if (json.insured !== undefined) insured = !!json.insured;
+  else if (json.policyFound !== undefined) insured = !!json.policyFound;
+  else if (json.exists !== undefined) insured = !!json.exists;
+  else if (json.found !== undefined) insured = !!json.found;
   else if (json.status !== undefined) {
     const s = String(json.status).toLowerCase();
-    insured = s === 'active' || s === 'valid' || s === 'true' || s === '1';
-  } else if (json.result !== undefined) {
-    const r = String(json.result).toLowerCase();
-    insured = r === 'true' || r === '1' || r === 'yes' || r === 'active';
+    insured = ['active', 'valid', 'true', '1', 'yes', 'found'].includes(s);
   } else if (text.includes('"active":true') || text.includes('"valid":true')) {
     insured = true;
   } else if (text.includes('"active":false') || text.includes('"valid":false')) {
     insured = false;
   }
 
-  // Extract a message if present
   message = json.Message || json.message || json.Error || json.error || '';
-
   return { site, plateNumber, date, insured, message: String(message), rawResponse: json };
 }
 
-/**
- * Parse result from page text when no structured API response was captured.
- */
 function parsePageText(site, plateNumber, date, text) {
   const lower = text.toLowerCase();
-  // Hebrew positive/negative keywords
-  const positiveKeywords = ['מבוטח', 'קיים', 'בתוקף', 'active', 'insured', 'valid'];
-  const negativeKeywords = ['לא מבוטח', 'לא קיים', 'לא בתוקף', 'not insured', 'not found', 'invalid'];
+  const positiveKeywords = ['מבוטח', 'קיימת פוליסה', 'קיים', 'בתוקף', 'נמצאה', 'נמצא', 'active', 'insured', 'valid', 'found'];
+  const negativeKeywords = ['לא מבוטח', 'לא קיימת', 'לא נמצאה', 'לא נמצא', 'לא בתוקף', 'לא קיים', 'not insured', 'not found', 'no policy'];
 
   let insured = null;
   for (const kw of negativeKeywords) {
@@ -220,6 +134,5 @@ function parsePageText(site, plateNumber, date, text) {
       if (lower.includes(kw)) { insured = true; break; }
     }
   }
-
   return { site, plateNumber, date, insured, message: 'Parsed from page text' };
 }

@@ -10,14 +10,17 @@
  *   site         (optional) one of: 555, aig, fnx, wesure  — omit to check all
  *
  * Options:
- *   --headless   Run browsers in headless mode (default: visible)
- *   --json       Output results as JSON
- *   --concurrency <n>  Max parallel browser pages (default: 2)
+ *   --headless          Run browsers in headless mode (default: visible)
+ *   --json              Output results as JSON
+ *   --concurrency=<n>   Max parallel browser pages (default: 2)
+ *   --phone=<number>    Phone number for 555 OTP (e.g. --phone=0501234567)
+ *   --third-party=<plate>  Your own plate (used by 555 and AIG as the third-party plate)
  *
  * Examples:
  *   node src/index.js 1234567 2024-06-01
  *   node src/index.js 1234567 2024-06-01 aig
  *   node src/index.js 1234567 2024-06-01 --headless --json
+ *   node src/index.js 1234567 2024-06-01 555 --phone=0501234567 --third-party=7654321
  */
 
 const { chromium } = require('playwright');
@@ -36,6 +39,10 @@ async function main() {
   const jsonOutput = args.includes('--json');
   const concurrencyFlag = args.find((a) => a.startsWith('--concurrency='));
   const concurrency = concurrencyFlag ? parseInt(concurrencyFlag.split('=')[1], 10) : 2;
+  const phoneFlag = args.find((a) => a.startsWith('--phone='));
+  const phone = phoneFlag ? phoneFlag.split('=')[1] : '';
+  const thirdPartyFlag = args.find((a) => a.startsWith('--third-party='));
+  const thirdPartyPlate = thirdPartyFlag ? thirdPartyFlag.split('=')[1] : '';
 
   // Filter out flags
   const positional = args.filter((a) => !a.startsWith('--'));
@@ -101,7 +108,8 @@ async function main() {
 
         if (!jsonOutput) process.stdout.write(`  Checking ${checker.name}... `);
 
-        const result = await checker.check(plateNumber, date);
+        const checkOptions = { phone, thirdPartyPlate };
+        const result = await checker.check(plateNumber, date, checkOptions);
 
         if (!jsonOutput) {
           if (result.error) {
@@ -113,7 +121,8 @@ async function main() {
           } else {
             console.log('? UNKNOWN');
           }
-          if (result.message) console.log(`    Message: ${result.message}`);
+          if (result.message) console.log(`    ${result.message}`);
+          if (result.otpPending) console.log(`    Run with: --phone=<your-mobile-number>`);
         }
 
         await context.close();

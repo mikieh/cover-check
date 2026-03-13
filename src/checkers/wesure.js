@@ -1,15 +1,18 @@
 /**
- * We-Sure - Insurance validity check (בדיקת תוקף הביטוח)
- * URL: https://we-sure.co.il/בדיקת-תוקף-הביטוח
+ * We-Sure - בדיקת קיום פוליסת רכב רכוש בתוקף
+ * URL: https://we-sure.co.il/בדיקת-תוקף-הביטוח/
+ *
+ * Form fields (confirmed from browser debug):
+ *   #accDate   — text input, date (DD/MM/YYYY)
+ *   #carId     — number input, vehicle plate number
+ *   #termsAgree — checkbox (must be checked before submit)
+ *   #submitInsExp — submit button
  */
 
 const { BaseChecker } = require('./base');
 
 class WeSureChecker extends BaseChecker {
-  get name() {
-    return 'We-Sure';
-  }
-
+  get name() { return 'We-Sure'; }
   get url() {
     return 'https://we-sure.co.il/%d7%91%d7%93%d7%99%d7%a7%d7%aa-%d7%aa%d7%95%d7%a7%d7%a3-%d7%94%d7%91%d7%99%d7%98%d7%95%d7%97';
   }
@@ -18,18 +21,34 @@ class WeSureChecker extends BaseChecker {
     const page = await this.context.newPage();
     let apiResult = null;
 
+    // Intercept all non-static responses from we-sure.co.il
     page.on('response', async (response) => {
       const url = response.url();
       if (
-        (url.includes('we-sure.co.il') || url.includes('wesure') || url.includes('azure')) &&
-        !url.match(/\.(js|css|png|jpg|gif|svg|woff|ico)(\?|$)/i)
+        url.includes('we-sure.co.il') &&
+        !url.match(/\.(js|css|png|jpg|gif|svg|woff2?|ico|ttf)(\?|$)/i) &&
+        !url.includes('cdn-cgi') &&
+        !url.includes('challenge-platform')
       ) {
         try {
-          const ct = response.headers()['content-type'] || '';
-          if (ct.includes('json') || ct.includes('text')) {
-            const text = await response.text();
-            if (text.trim().startsWith('{') || text.trim().startsWith('[')) {
-              apiResult = JSON.parse(text);
+          const text = await response.text();
+          if (text.trim().startsWith('{') || text.trim().startsWith('[')) {
+            const json = JSON.parse(text);
+            // Only capture responses that look like insurance check results
+            // (ignore analytics/tracking JSON)
+            if (json && (
+              json.isInsured !== undefined ||
+              json.IsInsured !== undefined ||
+              json.insured !== undefined ||
+              json.status !== undefined ||
+              json.result !== undefined ||
+              json.exists !== undefined ||
+              json.found !== undefined ||
+              json.valid !== undefined ||
+              json.policyExists !== undefined ||
+              json.hasPolicy !== undefined
+            )) {
+              apiResult = json;
             }
           }
         } catch (_) {}
@@ -38,87 +57,44 @@ class WeSureChecker extends BaseChecker {
 
     try {
       await page.goto(this.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-      await page.waitForTimeout(2000); // let JS render
+      await page.waitForTimeout(2000);
 
-      const dateStr = formatDateIL(date);
+      const dateStr = formatDateIL(date); // DD/MM/YYYY
 
-      // We-Sure uses a React/Next.js frontend — look for common form patterns
-      const plateSelectors = [
-        'input[id*="plate"]',
-        'input[id*="car"]',
-        'input[id*="vehicle"]',
-        'input[name*="plate"]',
-        'input[name*="car"]',
-        'input[placeholder*="רישוי"]',
-        'input[placeholder*="לוחית"]',
-        'input[placeholder*="מספר"]',
-        'input[type="text"]:visible',
-      ];
+      // Fill date — #accDate text input
+      await page.locator('#accDate').fill(dateStr);
 
-      for (const sel of plateSelectors) {
-        try {
-          const el = page.locator(sel).first();
-          if (await el.isVisible({ timeout: 2000 })) {
-            await el.fill(plateNumber);
-            break;
-          }
-        } catch (_) {}
+      // Fill plate number — #carId number input
+      await page.locator('#carId').fill(plateNumber);
+
+      // Check the terms checkbox
+      const checkbox = page.locator('#termsAgree');
+      if (!(await checkbox.isChecked())) {
+        await checkbox.check();
       }
 
-      // Fill date
-      const dateSelectors = [
-        'input[type="date"]',
-        'input[id*="date"]',
-        'input[id*="Date"]',
-        'input[name*="date"]',
-        'input[placeholder*="תאריך"]',
-        'input[placeholder*="DD/MM"]',
-      ];
+      // Wait for API response after clicking submit
+      const responsePromise = page.waitForResponse(
+        (r) =>
+          r.url().includes('we-sure.co.il') &&
+          !r.url().match(/\.(js|css|png|jpg|gif|svg|woff|ico)(\?|$)/i) &&
+          !r.url().includes('cdn-cgi'),
+        { timeout: 15000 }
+      ).catch(() => null);
 
-      for (const sel of dateSelectors) {
-        try {
-          const el = page.locator(sel).first();
-          if (await el.isVisible({ timeout: 2000 })) {
-            const inputType = await el.getAttribute('type');
-            if (inputType === 'date') {
-              await el.fill(date.toISOString().split('T')[0]);
-            } else {
-              await el.fill(dateStr);
-            }
-            break;
-          }
-        } catch (_) {}
+      // Click submit
+      await page.locator('#submitInsExp').click();
+
+      await responsePromise;
+      await page.waitForTimeout(3000);
+
+      if (apiResult) {
+        return parseApiResponse(this.name, plateNumber, date, apiResult);
       }
 
-      // Submit
-      const submitSelectors = [
-        'button[type="submit"]',
-        'input[type="submit"]',
-        'button:has-text("בדוק")',
-        'button:has-text("שלח")',
-        'button:has-text("בדיקה")',
-        '[class*="submit"]:visible',
-        'button:visible',
-      ];
-
-      for (const sel of submitSelectors) {
-        try {
-          const el = page.locator(sel).first();
-          if (await el.isVisible({ timeout: 2000 })) {
-            await el.click();
-            break;
-          }
-        } catch (_) {}
-      }
-
-      await page.waitForTimeout(4000);
-
-      if (!apiResult) {
-        const pageText = await page.textContent('body');
-        return parsePageText(this.name, plateNumber, date, pageText);
-      }
-
-      return parseApiResponse(this.name, plateNumber, date, apiResult);
+      // Fallback: read result from visible page text
+      const pageText = await page.textContent('body');
+      return parsePageText(this.name, plateNumber, date, pageText);
     } catch (err) {
       return { site: this.name, plateNumber, date, insured: null, error: err.message };
     } finally {
@@ -137,13 +113,18 @@ function formatDateIL(date) {
 }
 
 function parseApiResponse(site, plateNumber, date, json) {
-  const text = JSON.stringify(json).toLowerCase();
   let insured = null;
   let message = '';
+  const text = JSON.stringify(json).toLowerCase();
 
   if (json.IsInsured !== undefined) insured = !!json.IsInsured;
   else if (json.isInsured !== undefined) insured = !!json.isInsured;
   else if (json.insured !== undefined) insured = !!json.insured;
+  else if (json.policyExists !== undefined) insured = !!json.policyExists;
+  else if (json.hasPolicy !== undefined) insured = !!json.hasPolicy;
+  else if (json.exists !== undefined) insured = !!json.exists;
+  else if (json.found !== undefined) insured = !!json.found;
+  else if (json.valid !== undefined) insured = !!json.valid;
   else if (json.status !== undefined) {
     const s = String(json.status).toLowerCase();
     insured = ['active', 'valid', 'true', '1', 'yes'].includes(s);
@@ -159,8 +140,8 @@ function parseApiResponse(site, plateNumber, date, json) {
 
 function parsePageText(site, plateNumber, date, text) {
   const lower = text.toLowerCase();
-  const positiveKeywords = ['מבוטח', 'קיים', 'בתוקף', 'active', 'insured', 'valid'];
-  const negativeKeywords = ['לא מבוטח', 'לא קיים', 'לא בתוקף', 'not insured', 'not found'];
+  const positiveKeywords = ['מבוטח', 'קיימת פוליסה', 'קיים', 'בתוקף', 'נמצאה', 'insured', 'valid', 'found'];
+  const negativeKeywords = ['לא מבוטח', 'לא קיימת', 'לא נמצאה', 'לא בתוקף', 'not insured', 'not found', 'no policy'];
 
   let insured = null;
   for (const kw of negativeKeywords) {
