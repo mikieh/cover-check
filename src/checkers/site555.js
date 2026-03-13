@@ -42,7 +42,8 @@ class Site555Checker extends BaseChecker {
     });
 
     try {
-      await page.goto(this.url, { waitUntil: 'networkidle', timeout: 30000 });
+      await page.goto(this.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await page.waitForTimeout(2000); // let JS render
 
       const dateStr = formatDateIL(date);
 
